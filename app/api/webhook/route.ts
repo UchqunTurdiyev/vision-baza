@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/mongodb";
 import { TargetLeadModel } from "@/models/TargetLead";
 import { notifyTelegramLead } from "@/lib/telegram";
+import { saveInstagramMessage } from "@/lib/instagramStore";
 
 const ACCESS_TOKEN = process.env.INSTAGRAM_PAGE_ACCESS_TOKEN;
 const VERIFY_TOKEN = process.env.INSTAGRAM_VERIFY_TOKEN;
@@ -31,11 +32,35 @@ export async function POST(request: Request) {
         const messagingEvents = Array.isArray(entry.messaging) ? entry.messaging : [];
 
         for (const messaging of messagingEvents) {
-          const senderId = messaging.sender?.id ? String(messaging.sender.id) : "";
+          const isEcho = !!messaging.message?.is_echo;
+          const senderId = isEcho
+            ? messaging.recipient?.id
+              ? String(messaging.recipient.id)
+              : ""
+            : messaging.sender?.id
+              ? String(messaging.sender.id)
+              : "";
           const messageText: string =
             messaging.message?.text || messaging.message?.quick_reply?.payload || "";
+          const attachmentTypes: string[] = Array.isArray(messaging.message?.attachments)
+            ? messaging.message.attachments.map((a: { type?: string }) => a?.type || "fayl")
+            : [];
+          const shownText = messageText || (attachmentTypes.length ? `📎 ${attachmentTypes.join(", ")}` : "");
 
           if (!senderId) continue;
+
+          // CRM "Instagram xabarlar" uchun har bir xabarni saqlaymiz (kelgan va operator yuborgan).
+          if (shownText && messaging.message) {
+            await saveInstagramMessage({
+              igUserId: senderId,
+              pageId,
+              direction: isEcho ? "out" : "in",
+              text: shownText,
+              mid: messaging.message?.mid ? String(messaging.message.mid) : undefined,
+              ts: typeof messaging.timestamp === "number" ? messaging.timestamp : undefined,
+            });
+          }
+          if (isEcho) continue; // o'zimiz yuborgan xabarga javob bermaymiz
 
           // ✅ Har bir kelgan DM uchun — shu pageScopedUserId (Instagram ID) ni
           // CRM'ga bog'laymiz, agar xabarda telefon raqam bo'lsa lead yarating/yangilang.
@@ -112,7 +137,11 @@ async function sendVaronka(recipientId: string, text: string) {
     return;
   }
 
-  const url = `https://graph.facebook.com/v21.0/me/messages?access_token=${ACCESS_TOKEN}`;
+  // Instagram Login tokenlari ("IGAA...") graph.instagram.com orqali, Facebook sahifa tokenlari graph.facebook.com orqali ishlaydi.
+  const isIgLogin = ACCESS_TOKEN.startsWith("IG");
+  const url = isIgLogin
+    ? "https://graph.instagram.com/v21.0/me/messages"
+    : `https://graph.facebook.com/v21.0/me/messages?access_token=${ACCESS_TOKEN}`;
   const input = text.toLowerCase().trim();
   let messageData: Record<string, unknown> | null = null;
 
@@ -163,11 +192,24 @@ async function sendVaronka(recipientId: string, text: string) {
   try {
     const res = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(isIgLogin ? { Authorization: `Bearer ${ACCESS_TOKEN}` } : {}),
+      },
       body: JSON.stringify(messageData),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) console.error("❌ Instagram send xato:", JSON.stringify(data));
+    else {
+      const sent = (messageData as { message?: { text?: string } })?.message?.text || "";
+      await saveInstagramMessage({
+        igUserId: recipientId,
+        pageId: PAGE_ID,
+        direction: "out",
+        text: sent,
+        mid: (data as { message_id?: string })?.message_id,
+      });
+    }
   } catch (e) {
     console.error("❌ Instagram fetch xato:", e);
   }

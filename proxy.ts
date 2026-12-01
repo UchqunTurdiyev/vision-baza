@@ -11,6 +11,7 @@ import { SESSION_COOKIE, adminCreds, safeEqual, verifySessionToken } from "@/lib
 function isProtected(req: NextRequest): boolean {
   const { pathname } = req.nextUrl;
   if (pathname === "/target/new" || pathname.startsWith("/target/new/")) return true;
+  if (pathname.startsWith("/api/instagram/")) return true;
   if (pathname === "/api/target-leads") return req.method !== "POST";
   return pathname.startsWith("/api/target-leads/");
 }
@@ -48,5 +49,5 @@ export async function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/target/new/:path*", "/api/target-leads/:path*"],
+  matcher: ["/target/new/:path*", "/api/target-leads/:path*", "/api/instagram/:path*"],
 };
